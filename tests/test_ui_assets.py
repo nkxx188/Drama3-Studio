@@ -626,7 +626,7 @@ def test_startup_uses_the_final_theme_and_a_single_hydration_commit():
     assert "classList.add('compact-studio')" not in studio
     assert 'id="workspace-content" aria-busy="true" inert' in HTML
     assert "configureControls(); configureScene(); configureWorkspaceLayout();" in studio
-    assert "api('/api/studio'), loadHealth(), loadVoices(), loadModel(), loadCapabilities(), loadJobs()" in studio
+    assert "api('/api/studio'), loadHealth(), loadVoices(), loadModel(), loadJobs()" in studio
     assert "loadHealth(); loadCapabilities(); loadVoices(); loadJobs(); loadModel();" not in JS
     assert "await document.fonts.ready" in startup
     assert "root.dataset.startup = 'ready'; root.dataset.studioReady = 'true'" in startup

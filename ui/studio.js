@@ -66,7 +66,7 @@
     const control = id => $(scene ? `scene-${id}` : id);
     for (const id of ['max-chars', 'temperature', 'top-p', 'top-k',
       ...(scene ? [] : ['candidate-count'])]) {
-      if (!control(id).value || !control(id).checkValidity()) throw new Error(t('Check generation settings.'));
+      if (!UiNumber.isValid(control(id))) throw new Error(t('Check generation settings.'));
     }
     const values = {
       seed: control('random-seed').checked ? randomSeed() : UiNumber.read(control('seed')),
@@ -957,8 +957,8 @@
     const controls = node('div', 'field-grid');
     for (const [id, label, value, step, min, max] of [
       ['max-chars', 'Text chunk target', '160', '1', '80', '320'],
-      ['temperature', 'Temperature', '0.8', 'any', '0', '2'],
-      ['top-p', 'Top P', '.8', 'any', '0', '1'],
+      ['temperature', 'Temperature', '0.8', '0.1', '0', '2'],
+      ['top-p', 'Top P', '.8', '0.1', '0', '1'],
       ['top-k', 'Top K', '0', '1', '0', '8193'],
       ['candidate-count', 'Candidates', '1', '1', '1', '3'],
     ]) {
@@ -1594,8 +1594,8 @@
     const fields = node('div', 'field-grid');
     for (const [id, label, value, step, min, max] of [
       ['max-chars', 'Text chunk target', '160', '1', '80', '320'],
-      ['temperature', 'Temperature', state.model?.runtime === 'gguf' ? '1' : '.7', 'any', '0', '2'],
-      ['top-p', 'Top P', state.model?.runtime === 'gguf' ? '.9' : '.7', 'any', '0', '1'],
+      ['temperature', 'Temperature', state.model?.runtime === 'gguf' ? '1' : '.7', '0.1', '0', '2'],
+      ['top-p', 'Top P', state.model?.runtime === 'gguf' ? '.9' : '.7', '0.1', '0', '1'],
       ['top-k', 'Top K', '0', '1', '0', '8193'],
       ['seed', 'Seed', '123', '1', '0', String(2 ** 32 - 1)],
     ]) {
@@ -1716,7 +1716,7 @@
     const design = voiceDesignActive();
     const supported = Boolean(caps[design ? 'voice_design' : modeCapabilities[mode]]);
     const singleMismatch = modelMismatch(design ? flow.designRecipe?.model : flow.operation?.model || flow.restoredModel);
-    $('submit-job').disabled = busy || !supported || Boolean(singleMismatch)
+    $('submit-job').disabled = busy || state.model?.selected_ready !== true || !supported || Boolean(singleMismatch)
       || Boolean(flow.operation?.restoreError)
       || (!design && !flow.operation && mode !== 'infill' && state.cloneMissing);
     if (state.cloneMissing) $('transcribe-clone').disabled = true;
@@ -1740,7 +1740,7 @@
     $('return-draft').disabled = flow.switchingInput;
     const available = flow.scene.operation ? caps.director_revision && caps.joint_dialogue
       : flow.scene.strategy === 'joint' ? caps.joint_dialogue : caps.scene_scheduler;
-    $('submit-scene').disabled = busy || !available || Boolean(flow.scene.restoreError)
+    $('submit-scene').disabled = busy || state.model?.selected_ready !== true || !available || Boolean(flow.scene.restoreError)
       || Boolean(modelMismatch(flow.scene.operation?.model || flow.scene.restoredModel));
     const sceneNote = $('scene-capability-notice');
     if (sceneNote) {
@@ -1918,7 +1918,7 @@
   async function initialize() {
     configureControls(); configureScene(); configureWorkspaceLayout();
     const [data] = await Promise.all([
-      api('/api/studio'), loadHealth(), loadVoices(), loadModel(), loadCapabilities(), loadJobs(),
+      api('/api/studio'), loadHealth(), loadVoices(), loadModel(), loadJobs(),
     ]);
     flow.data = data;
     AudioEditor.configure({

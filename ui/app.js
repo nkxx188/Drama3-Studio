@@ -6,7 +6,7 @@ const state = {
   pendingAudioRegions: new WeakMap(),
   view: 'generate', hardware: null, capabilities: null, capabilityError: null, model: null,
   switchingModel: false, releasingResources: false, engineLoaded: false,
-  modelError: null, modelRequest: 0, modelPickerAvailable: false,
+  modelError: null, modelLoadError: null, modelRequest: 0, modelPickerAvailable: false,
   cloneFile: null, cloneUpload: null, clonePreviewUrl: null, cloneRevision: 0, cloneMissing: false,
   cloneInputFile: null, cloneUploadSource: null, cloneUploadPromiseSource: null,
   cloneUploadPromise: null, cloneAsrPromise: null, cloneAsrRequest: 0,
@@ -35,6 +35,13 @@ const UiNumber = (() => {
     return previous && previous.display === input.value ? String(previous.raw ?? '') : input.value;
   };
   const read = input => Number(value(input));
+  const isValid = input => {
+    if (!input.value) return false;
+    if (input.step !== '0.1') return input.checkValidity();
+    // Sampling steppers use tenths, while typed and saved values can be more precise.
+    const number = read(input);
+    return Number.isFinite(number) && number >= Number(input.min) && number <= Number(input.max);
+  };
   const restore = (input, text) => input.type === 'number' ? write(input, text) : (input.value = text);
   const refresh = (root = document) => {
     for (const input of root.querySelectorAll('input[type="number"]')) write(input, value(input));
@@ -43,7 +50,7 @@ const UiNumber = (() => {
   document.addEventListener('focusout', event => {
     if (event.target.matches('input[type="number"]')) write(event.target, value(event.target));
   });
-  return Object.freeze({ format, write, value, read, restore, refresh });
+  return Object.freeze({ format, write, value, read, isValid, restore, refresh });
 })();
 // Historical native reports already separate inference from worker loading.
 // Never use total_seconds as an unqualified generation time.
@@ -422,8 +429,10 @@ $('release-resources').onclick = async () => {
   }
 };
 async function loadCapabilities() {
+  const directory = state.model?.selected_directory;
   try {
     const capabilities = await api('/api/capabilities');
+    if (directory !== state.model?.selected_directory) return;
     state.capabilities = capabilities;
     for (const option of $('mode').options) {
       option.disabled = !capabilities[modeCapabilities[option.value]];
@@ -438,7 +447,11 @@ async function loadCapabilities() {
     if (state.activeJob) renderResults(state.activeJob);
     document.dispatchEvent(new CustomEvent('drama:capabilities', { detail: capabilities }));
     if (state.capabilityError) { state.capabilityError = null; setEngine(state.hardware); }
-  } catch (error) { state.capabilityError = error.message; setEngine(state.hardware); }
+  } catch (error) {
+    if (directory !== state.model?.selected_directory) return;
+    state.capabilityError = error.message;
+    setEngine(state.hardware);
+  }
 }
 const gib = bytes => `${(Number(bytes || 0) / 1024 ** 3).toFixed(2)} GiB`;
 const preferredDownloadModelId = 'gguf-8bit-f32-routers-bf16-embed-head-experts-q4-k-s';
@@ -608,52 +621,62 @@ function modelBusy() {
 }
 function renderModelPicker(reset = false) {
   renderResourceRelease();
-  if (!state.model) return;
+  if (!state.model && !state.modelLoadError) return;
   const data = state.model, select = $('active-model');
-  const pending = reset ? data.selected_directory : select.value || data.selected_directory;
+  const active = data?.selected_ready ? data.selected_directory : '';
+  const models = data?.available_models || [];
+  const pending = reset ? active : select.value || active;
   select.replaceChildren();
-  for (const model of data.available_models || []) {
-    select.add(modelOption(model));
+  if (!active) {
+    const placeholder = state.modelLoadError ? 'Error'
+      : models.length ? 'Choose a local model…' : 'No local models found.';
+    select.add(new Option(t(placeholder), ''));
   }
-  if (![...select.options].some(option => option.value === data.selected_directory)) {
-    select.add(modelOption({ name: data.selected_name, directory: data.selected_directory, runtime: data.runtime }));
+  for (const model of models) select.add(modelOption(model));
+  if (active && !models.some(model => model.directory === active)) {
+    select.add(modelOption({ name: data.selected_name, directory: active, runtime: data.runtime }));
   }
   select.add(new Option(t('Add a model…'), '__manage__'));
-  select.value = [...select.options].some(option => option.value === pending) ? pending : data.selected_directory;
+  select.value = [...select.options].some(option => option.value === pending) ? pending : active;
   const busy = modelBusy();
+  const preview = $('installed-model').value;
   select.disabled = state.switchingModel;
-  $('apply-active-model').disabled = busy || !select.value || select.value === data.selected_directory;
-  $('apply-active-model').hidden = !state.switchingModel && select.value === data.selected_directory;
-  $('select-model').disabled = busy || state.model?.inspection?.ready === false
-    || state.model?.inspection?.directory === data.selected_directory;
+  const canSwitch = Boolean(select.value) && select.value !== active;
+  $('apply-active-model').disabled = busy || !canSwitch;
+  $('apply-active-model').hidden = !state.switchingModel && !canSwitch;
+  $('select-model').disabled = busy || !preview || preview === active
+    || !data?.inspection?.ready || preview !== data.inspection.directory;
   $('browse-model-directory').disabled = busy;
   refreshCustomSelect('active-model');
   $('apply-active-model').textContent = t(state.switchingModel ? 'Switching model…' : 'Switch model');
-  $('active-model-status').classList.toggle('error', Boolean(state.modelError));
-  $('active-model-status').textContent = state.modelError
+  $('active-model-status').classList.toggle('error', Boolean(state.modelError || state.modelLoadError));
+  $('active-model-status').textContent = state.modelLoadError
+    ? t('Could not read local models. Refresh to try again.')
+    : state.modelError
     ? t('Could not switch model: {error}', { error: message(state.modelError) })
     : state.switchingModel ? t('Switching model…')
     : busy ? ''
-    : select.value !== data.selected_directory ? t('Choose a model, then click Switch model.')
-    : data.selected_ready === false ? t('Model setup is required. Open Manage models to choose a local model.')
+    : canSwitch ? t('Choose a model, then click Switch model.')
+    : !active ? t('Model setup is required. Open Manage models to choose a local model.')
     : '';
   $('active-model-status').hidden = !$('active-model-status').textContent;
 }
 function renderModel(data) {
   state.model = data;
+  state.modelLoadError = null;
   if (typeof data.engine_loaded === 'boolean') state.engineLoaded = data.engine_loaded;
   renderReferencePrewarm(data.reference_prewarm || null);
   const inspected = data.inspection;
   $('model-badge').textContent = t(data.selected_ready ? 'READY' : 'SETUP REQUIRED');
   const choices = $('installed-model');
-  choices.replaceChildren(new Option(t('Choose a local model…'), ''));
-  for (const model of data.available_models || []) choices.add(modelOption(model));
+  const models = data.available_models || [];
+  choices.replaceChildren(new Option(t(models.length ? 'Choose a local model…' : 'No local models found.'), ''));
+  for (const model of models) choices.add(modelOption(model));
   const pending = inspected.directory || data.selected_directory;
-  choices.value = [...choices.options].some(option => option.value === pending)
-    ? pending : data.selected_directory;
+  choices.value = models.some(model => model.directory === pending) ? pending : '';
   renderModelLocations(data.model_locations || []);
   renderModelTask(data.task || null);
-  $('model-selection-status').textContent = inspected.ready ? ''
+  $('model-selection-status').textContent = inspected.ready || !choices.value ? ''
     : t('Model files are incomplete; choose another model.');
   refreshCustomSelect('installed-model');
   renderModelPicker();
@@ -697,23 +720,39 @@ function renderModelLocations(locations) {
     list.append(row);
   }
 }
-async function loadModel() {
+async function loadModelCatalog() {
   try {
-    try { state.modelPickerAvailable = (await api('/api/model/browse')).available === true; }
-    catch (_) { state.modelPickerAvailable = false; }
-    const model = await api('/api/model');
-    try {
-      const catalog = await api('/api/model/catalog');
-      state.modelCatalog = catalog.models || [];
-      state.modelDownloadAvailable = true;
-    } catch (_) {
-      state.modelCatalog = [];
-      state.modelDownloadAvailable = false;
-    }
-    renderModel(model);
-    renderModelDownloadCatalog();
+    const catalog = await api('/api/model/catalog');
+    state.modelCatalog = catalog.models || [];
+    state.modelDownloadAvailable = state.modelCatalog.length > 0;
+  } catch (_) {
+    state.modelCatalog = [];
+    state.modelDownloadAvailable = false;
   }
-  catch (error) { $('model-selection-status').textContent = message(error.message); }
+  renderModelTask(state.modelTask);
+}
+async function loadModel() {
+  const request = ++state.modelRequest;
+  const background = Promise.all([
+    loadModelCatalog(),
+    api('/api/model/browse').then(
+      result => { state.modelPickerAvailable = result.available === true; },
+      () => { state.modelPickerAvailable = false; },
+    ),
+  ]);
+  try {
+    const model = await api('/api/model');
+    if (request === state.modelRequest) renderModel(model);
+  } catch (error) {
+    if (request === state.modelRequest) {
+      state.modelLoadError = error.message;
+      $('model-badge').textContent = t('Error');
+      $('model-selection-status').textContent = t('Could not read local models. Refresh to try again.');
+      renderModelPicker();
+    }
+  }
+  if (request === state.modelRequest) await loadCapabilities();
+  await background;
 }
 $('model-download-choice').onchange = () => {
   state.modelDownloadSource = null;
@@ -749,9 +788,11 @@ $('dismiss-model-download').onclick = async () => {
 document.addEventListener('drama:languagechange', renderModelDownloadCatalog);
 async function inspectModel() {
   const request = ++state.modelRequest;
+  const directory = $('installed-model').value;
+  $('select-model').disabled = true;
+  $('model-selection-status').textContent = '';
+  if (!directory) return;
   try {
-    const directory = $('installed-model').value || state.model?.selected_directory;
-    if (!directory) return;
     const result = await api('/api/model/inspect', {
       method: 'POST', body: JSON.stringify({ directory }),
     });
@@ -822,7 +863,7 @@ $('apply-active-model').onclick = () => switchModel($('active-model').value);
 $('active-model').onchange = () => {
   state.modelError = null;
   if ($('active-model').value === '__manage__') {
-    $('active-model').value = state.model?.selected_directory || '';
+    $('active-model').value = state.model?.selected_ready ? state.model.selected_directory : '';
     view('settings');
     $('installed-model').focus();
   }
@@ -2034,7 +2075,8 @@ function statusSource(status) {
 document.addEventListener('drama:languagechange', () => {
   view(state.view);
   if (state.hardware) setEngine(state.hardware);
-  if (state.model) renderModel(state.model);
+  if (state.model && !state.modelLoadError) renderModel(state.model);
+  else renderModelPicker();
   renderInfillInfo();
   renderTranscriptionStatus();
   updateEditorMeta();

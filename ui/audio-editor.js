@@ -243,7 +243,7 @@
     const paramFields = el('div', 'field-grid'), paramInputs = {};
     for (const [key, caption, min, max, step] of [
       ['max_chars', 'Text chunk target', '80', '320', '1'],
-      ['temperature', 'Temperature', '0', '2', 'any'], ['top_p', 'Top P', '0', '1', 'any'],
+      ['temperature', 'Temperature', '0', '2', '0.1'], ['top_p', 'Top P', '0', '1', '0.1'],
       ['top_k', 'Top K', '0', '8193', '1'], ['seed', 'Seed', '0', String(2 ** 32 - 1), '1'],
     ]) {
       const input = control(`audio-edit-${key}`, draft.parameters[key], 'number');
@@ -574,7 +574,7 @@
       const unchanged = !local && !changedText && !draft.parameters.edited
         && draft.whole.direction === (recipe.direction || '');
       const busy = context.busy || context.composing;
-      submit.disabled = busy || context.preparing || modelBusy() || !supported || mismatch
+      submit.disabled = busy || context.preparing || modelBusy() || state.model?.selected_ready !== true || !supported || mismatch
         || missing || empty || unchanged || local && (!range || isInsertion() && !draft.local.replacement.trim());
       for (const item of [dismiss, insert, addLine, reassemble, ...tabs.children]) {
         item.disabled = busy;
@@ -691,7 +691,7 @@
     function sampling() {
       for (const [key, input] of Object.entries(paramInputs)) {
         if (key === 'seed' && random.checked) continue;
-        if (!input.value || !input.checkValidity()) throw new Error(t('Check generation settings.'));
+        if (!UiNumber.isValid(input)) throw new Error(t('Check generation settings.'));
       }
       const read = key => UiNumber.read(paramInputs[key]);
       if (!(read('temperature') > 0 && read('top_p') > 0)) throw new Error(t('Check generation settings.'));

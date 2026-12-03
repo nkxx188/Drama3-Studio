@@ -121,6 +121,14 @@ def inspect_model(path):
     return inspect_gguf(path) if is_gguf(path) else inspect_checkpoint(path)
 
 
+def _model_inspection(path):
+    try:
+        return inspect_model(path)
+    except (OSError, ValueError, RuntimeError, ArithmeticError, TypeError) as exc:
+        detail("Could not inspect model %s: %s", path, exc)
+        return {"directory": str(path), "ready": False}
+
+
 def _portable_checkpoint_path(path):
     """Rebind a moved package's stale absolute model paths to its local pool."""
     path = model_directory(path)
@@ -279,17 +287,14 @@ class AppState:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
     def capabilities(self):
-        if is_gguf(self.checkpoint):
+        checkpoint = self.checkpoint
+        if is_gguf(checkpoint):
             try:
                 protocol = load_native_runtime(ROOT).get("protocol", 1)
             except (OSError, ValueError, RuntimeError):
                 protocol = 0
             advanced = protocol >= 3
-            try:
-                quality = inspect_model(self.checkpoint)["storage_format"]
-            except (OSError, ValueError, RuntimeError):
-                # Runtime features remain inspectable while model setup is incomplete.
-                quality = "GGUF"
+            quality = _model_inspection(checkpoint).get("storage_format", "GGUF")
             return {
                 "ordinary_tts": True, "voice_cloning": True, "multi_reference": True,
                 "cross_language": True, "director_revision": advanced, "point_and_scoped_controls": True,
@@ -329,7 +334,7 @@ class AppState:
                 "the interface uses validated per-line scheduling."
             ),
             "automatic_compute_policy": True,
-            "quality": inspect_checkpoint(self.checkpoint).get(
+            "quality": _model_inspection(checkpoint).get(
                 "storage_format", "official FP8 routed experts / BF16 dense and audio tower"),
         }
 
@@ -339,18 +344,33 @@ class AppState:
         identity = hashlib.sha256(str(self.checkpoint).encode("utf-8")).hexdigest()[:16]
         return ROOT / ".cache" / f"drama3-fp8-experts-{identity}"
 
-    def model_status(self, directory=None):
-        inspected = inspect_model(directory if directory is not None else self.checkpoint)
-        selected = (inspected if directory is None or model_directory(directory) == self.checkpoint
-                    else inspect_model(self.checkpoint))
-        shared = inspected.get("shared_model")
+    def model_status(self, directory=None, *, recover=False):
+        checkpoint = self.checkpoint
+        selected = _model_inspection(checkpoint)
+        models = self.available_models()
         with self._jobs_lock:
             busy = any(job["status"] in ("queued", "running") for job in self._jobs.values())
+        if not selected["ready"]:
+            models = [row for row in models if Path(row["directory"]) != checkpoint]
+            # Keep a working selection and leave ambiguous choices to the user.
+            if recover and not busy and self._engine is None and not self._releasing_resources:
+                replacement = self._only_ready_model(models)
+                if replacement is not None:
+                    try:
+                        return self.select_checkpoint(replacement, recover_from=checkpoint)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        detail("Could not recover model selection: %s", exc)
+                        if self.checkpoint != checkpoint:
+                            return self.model_status()
+        preview = model_directory(directory) if directory is not None else checkpoint
+        inspected = selected if preview == checkpoint else _model_inspection(preview)
+        shared = inspected.get("shared_model")
+        native = checkpoint.suffix.lower() == ".gguf" or selected.get("runtime") == "gguf"
         with self._reference_prewarm_lock:
             prewarm = self._reference_prewarm_tasks.get(self._active_reference_prewarm)
         return {
-            "selected_directory": str(self.checkpoint),
-            "selected_name": self.checkpoint.parent.name if is_gguf(self.checkpoint) else self.checkpoint.name,
+            "selected_directory": str(checkpoint),
+            "selected_name": checkpoint.parent.name if native else checkpoint.name,
             "selected_ready": selected["ready"],
             "busy": busy,
             "engine_loaded": self._engine is not None and (
@@ -361,11 +381,24 @@ class AppState:
             "inspection": inspected,
             "selected_format": selected.get("storage_format", "FP8 / BF16"),
             "uses_checkpoint_directly": inspected.get("runtime") == "gguf" or bool(shared) or inspected.get("storage_format") == "W4A16-GPTQ",
-            "available_models": self.available_models(),
+            "available_models": models,
             "model_locations": self.model_locations(),
-            "runtime": "gguf" if is_gguf(self.checkpoint) else "python",
+            "runtime": "gguf" if native else "python",
             "task": self.model_installation.snapshot(),
         }
+
+    @staticmethod
+    def _only_ready_model(models):
+        replacement = None
+        for row in models:
+            inspected = _model_inspection(Path(row["directory"]))
+            if not inspected["ready"]:
+                continue
+            path = Path(inspected["directory"])
+            if replacement is not None and replacement != path:
+                return None
+            replacement = path
+        return replacement
 
     def model_search_roots(self):
         """Return only model pools chosen by the user or provided by this app."""
@@ -580,7 +613,7 @@ class AppState:
         add(self.checkpoint)
         return rows
 
-    def select_checkpoint(self, directory):
+    def select_checkpoint(self, directory, *, recover_from=None):
         checkpoint = model_directory(directory)
         if is_gguf(checkpoint):
             checkpoint = resolve_gguf(checkpoint)
@@ -594,6 +627,10 @@ class AppState:
             with self._jobs_lock:
                 if any(job["status"] in ("queued", "running") for job in self._jobs.values()):
                     raise RuntimeError("Finish or cancel generation jobs before switching models")
+            if recover_from is not None and (
+                    self.checkpoint != recover_from or self._engine is not None
+                    or _model_inspection(recover_from)["ready"]):
+                raise RuntimeError("The previous model selection changed during discovery")
             if checkpoint != self.checkpoint:
                 self.cancel_reference_prewarm()
                 model_paths = list(dict.fromkeys([checkpoint, self.checkpoint, *self.model_paths]))[:32]
@@ -1953,7 +1990,7 @@ class AppState:
     def _get_engine(self, job_id):
         with self._engine_lock:
             if self._engine is None:
-                inspected = inspect_model(self.checkpoint)
+                inspected = _model_inspection(self.checkpoint)
                 if not inspected["ready"]:
                     raise ValueError("Choose a complete local model in Settings")
                 self._event(job_id, {"stage": "runtime", "message": "Loading the model"})
@@ -3092,7 +3129,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/capabilities":
                 return self._json(200, STATE.capabilities())
             if path == "/api/model":
-                return self._json(200, STATE.model_status())
+                return self._json(200, STATE.model_status(recover=True))
             if path == "/api/model/catalog":
                 return self._json(200, {"models": download_catalog()})
             if path == "/api/model/browse":

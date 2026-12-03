@@ -165,7 +165,7 @@
     const supported = state.capabilities?.audio_import && (local ? state.capabilities?.infill : state.capabilities?.director_revision);
     const changed = draft.text !== draft.original || Boolean(draft.direction.trim()) || draft.parameters.edited;
     $('submit').disabled = busy || asrBusy || !hasAudio || !draft.original.trim() || !editedText()?.trim()
-      || !supported || state.switchingModel || state.releasingResources
+      || state.model?.selected_ready !== true || !supported || state.switchingModel || state.releasingResources
       || !local && !changed || local && (!draft.range || insertion() && !draft.replacement.trim());
     $('error').hidden = !failure && (!hasAudio || Boolean(supported));
     $('error').textContent = failure ? message(failure) : t('The selected model or runtime does not support audio editing.');
@@ -256,7 +256,7 @@
   function sampling() {
     for (const [key, input] of Object.entries(params)) {
       if (key === 'seed' && draft.parameters.random) continue;
-      if (!input.value || !input.checkValidity()) throw new Error(t('Check generation settings.'));
+      if (!UiNumber.isValid(input)) throw new Error(t('Check generation settings.'));
     }
     const read = key => UiNumber.read(params[key]);
     if (!(read('temperature') > 0 && read('top_p') > 0)) throw new Error(t('Check generation settings.'));
@@ -355,7 +355,7 @@
   }
   for (const [key, label, min, max, step] of [
     ['max_chars', 'Text chunk target', '80', '320', '1'],
-    ['temperature', 'Temperature', '0', '2', 'any'], ['top_p', 'Top P', '0', '1', 'any'],
+    ['temperature', 'Temperature', '0', '2', '0.1'], ['top_p', 'Top P', '0', '1', '0.1'],
     ['top_k', 'Top K', '0', '8193', '1'], ['seed', 'Seed', '0', String(2 ** 32 - 1), '1'],
   ]) {
     const wrap = document.createElement('label'); wrap.className = 'field-label';

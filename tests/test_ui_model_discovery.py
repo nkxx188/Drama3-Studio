@@ -280,6 +280,59 @@ def test_missing_selected_model_stays_visible_without_resurrecting_missing_histo
     assert listed(state) == {selected}
 
 
+def test_model_status_recovers_deleted_selection_with_a_single_valid_model(
+        tmp_path, make_state, monkeypatch):
+    root = tmp_path / "package"
+    selected = root / "checkpoints/q2/drama3-q2.gguf"
+    q4_folder = python_model(root / "checkpoints", "q4")
+    q4 = native_model(q4_folder, "drama3-q4.gguf")
+    broken = native_model(root / "checkpoints/broken", "unfinished.gguf")
+    state = make_state(root, settings={"checkpoint": str(selected)})
+    original = server.inspect_gguf
+
+    def inspect(path):
+        if path in (q4, q4_folder):
+            return {"directory": str(q4), "ready": True, "runtime": "gguf"}
+        return original(path)
+
+    monkeypatch.setattr(server, "inspect_gguf", inspect)
+
+    result = state.model_status(recover=True)
+
+    assert result["selected_ready"] is True
+    assert Path(result["selected_directory"]) == q4
+    assert {Path(row["directory"]) for row in result["available_models"]} == {q4, q4_folder, broken}
+    assert result["engine_loaded"] is False
+    assert make_state(root).checkpoint == q4
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_model_status_keeps_setup_usable_without_a_unique_replacement(
+        tmp_path, make_state, monkeypatch, count):
+    root = tmp_path / "package"
+    selected = root / "checkpoints/deleted.gguf"
+    choices = {native_model(root / "checkpoints", f"model-{index}.gguf") for index in range(count)}
+    saved = {"checkpoint": str(selected)}
+    state = make_state(root, settings=saved)
+    original = server.inspect_gguf
+
+    def inspect(path):
+        if path in choices:
+            return {"directory": str(path), "ready": True, "runtime": "gguf"}
+        return original(path)
+
+    monkeypatch.setattr(server, "inspect_gguf", inspect)
+
+    result = state.model_status(recover=True)
+
+    assert result["selected_ready"] is False
+    assert {Path(row["directory"]) for row in result["available_models"]} == choices
+    assert result["model_locations"] == [{"path": str(root / "checkpoints"), "removable": False}]
+    assert json.loads(state.settings_file.read_text(encoding="utf-8")) == saved
+    if choices:
+        assert state.model_status(next(iter(choices)))["inspection"]["ready"] is True
+
+
 def test_duplicate_search_roots_and_history_paths_yield_one_row(make_state):
     state = make_state()
     selected = native_model(server.ROOT / "checkpoints/gguf", "chosen.gguf")
