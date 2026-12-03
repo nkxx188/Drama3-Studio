@@ -149,7 +149,6 @@ p.field-help { margin: 8px 0 0; }
 .clone-file-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .clone-file-heading strong { min-width: 0; font-size: var(--type-control); font-weight: 500; overflow-wrap: anywhere; }
 .clone-file-actions { display: flex; flex-shrink: 0; gap: 14px; }
-.clone-section .upload-preview .compact-input { min-height: 78px; }
 .transcription-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
 .transcription-heading .field-label { margin: 0; }
 .reference-heading { margin-top: 0; }

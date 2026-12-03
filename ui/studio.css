@@ -234,7 +234,7 @@ html, body, button, input, textarea, select, h1, h2, h3, strong { letter-spacing
 .audio-import-original { margin-top: 12px; }
 .audio-import-original > summary { color: var(--muted); cursor: pointer; font-size: 14px; }
 .audio-import-transcript-heading { justify-content: flex-end; margin: 6px 0; }
-.audio-import-original textarea { min-height: 100px; resize: vertical; margin-top: 6px; }
+#audio-import-transcript { min-height: 100px; margin-top: 6px; }
 .audio-import-page .audio-edit-source > .field-help { min-height: 0; margin: 8px 0 0; }
 .audio-import-page .audio-edit-source > .field-help:empty { display: none; }
 .audio-import-page .audio-edit-results .output-empty { min-height: 220px; }
@@ -329,7 +329,7 @@ html, body, button, input, textarea, select, h1, h2, h3, strong { letter-spacing
 .reference-source-controls .custom-select { flex: 1; min-width: 120px; }
 .reference-upload-button { cursor: pointer; font-size: 14px; min-height: 36px; padding: 8px 12px; white-space: normal; }
 .reference-filename { display: block; padding: 10px 0 4px; overflow-wrap: anywhere; }
-.reference-preparation .compact-input { min-height: 74px; margin-bottom: 8px; }
+.reference-preparation .compact-input { margin-bottom: 8px; }
 .reference-status { display: flex; align-items: center; gap: 9px; min-width: 0; margin: 0 0 8px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .reference-status[data-state="busy"] { padding: 10px 12px; border: 1px solid #dfb49b; border-radius: 5px; background: #fff3e8; color: #873f24; font-size: 15px; font-weight: 600; }
 .reference-status[data-state="busy"]::before { content: ''; flex: 0 0 16px; width: 16px; height: 16px; border: 2px solid #d5ad93; border-top-color: #873f24; border-radius: 50%; animation: reference-pending .8s linear infinite; }
@@ -468,7 +468,6 @@ html, body, button, input, textarea, select, h1, h2, h3, strong { letter-spacing
 .compact-studio .clone-section .studio-player { margin-top: 4px; }
 .compact-studio .clone-section .player-wave-surface, .compact-studio .clone-section .player-wave { height: 50px; }
 .compact-studio .clone-section .transcription-heading { margin: 10px 0 6px; flex-wrap: nowrap; }
-.compact-studio .clone-section #clone-transcript { min-height: 48px; height: 54px; font-size: 15px; line-height: 1.65; background: #fff; }
 .compact-studio .transcription-footer { align-items: center; margin-top: 4px; }
 .compact-studio .transcription-footer .field-help { flex: 1 1 160px; font-size: 13px; }
 .compact-studio .reference-wave-actions { margin-top: 3px; }

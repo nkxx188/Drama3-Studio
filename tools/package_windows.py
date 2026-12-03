@@ -31,6 +31,8 @@ PACKAGE_FILES = frozenset((
     "start.bat", "requirements-windows.txt", "START-HERE.txt", "package.json",
     "README.md", "README.zh-CN.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.txt",
 ))
+MCP_DIRECTORY = Path("drama3-mcp")
+MCP_FILES = ("README.md", "script-prompt.zh-CN.md", "script_text.py", "server.py")
 ASR_DIRECTORY = Path("checkpoints/Qwen3-ASR-0.6B-hf")
 ASR_FILES = (
     "config.json", "generation_config.json", "processor_config.json",
@@ -83,6 +85,10 @@ def refresh_application(destination):
         target = destination / "tools" / name
         target.parent.mkdir(exist_ok=True)
         copy_changed(ROOT / "tools" / name, target)
+    mcp = destination / MCP_DIRECTORY
+    mcp.mkdir(exist_ok=True)
+    for name in MCP_FILES:
+        copy_changed(ROOT / MCP_DIRECTORY / name, mcp / name)
     (destination / "checkpoints").mkdir(exist_ok=True)
     (destination / "START-HERE.txt").write_text(
         "Drama 3 Windows NVIDIA\n\n"
@@ -200,6 +206,12 @@ def archive_files(destination, *, include_asr=False):
                     or not file.resolve().is_relative_to(destination)):
                 continue
             yield file
+    mcp = destination / MCP_DIRECTORY
+    if not (mcp.is_symlink() or mcp.is_junction()):
+        for name in MCP_FILES:
+            file = mcp / name
+            if file.is_file() and not file.is_symlink() and file.resolve().is_relative_to(destination):
+                yield file
     yield from asr_files
 
 

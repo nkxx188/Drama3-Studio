@@ -19,7 +19,9 @@ def test_archive_omits_top_level_user_data_but_keeps_dependency_diagnostics(tmp_
                  "personal-reference.wav", "extra-models/weights.safetensors", ".env",
                  "ui/.env.local", "runtime/python/Lib/site-packages/example/diagnostics/__init__.py",
                  "runtime/python/Lib/site-packages/example/__pycache__/cached.pyc", "start.bat",
-                 "README.md", "README.zh-CN.md"):
+                 "README.md", "README.zh-CN.md", "drama3-mcp/README.md", "drama3-mcp/script-prompt.zh-CN.md",
+                 "drama3-mcp/script_text.py", "drama3-mcp/server.py", "drama3-mcp/test_server.py",
+                 "drama3-mcp/.venv/private.txt"):
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"fixture")
@@ -30,7 +32,9 @@ def test_archive_omits_top_level_user_data_but_keeps_dependency_diagnostics(tmp_
         assert "Portable With Spaces/start.bat" in names
         assert "Portable With Spaces/README.md" in names
         assert "Portable With Spaces/README.zh-CN.md" in names
-        assert len(names) == 4
+        for name in ("README.md", "script-prompt.zh-CN.md", "script_text.py", "server.py"):
+            assert f"Portable With Spaces/drama3-mcp/{name}" in names
+        assert len(names) == 8
 
 
 def test_archive_does_not_follow_application_links_to_external_files(tmp_path):
@@ -137,6 +141,10 @@ def test_refresh_retires_extra_launchers_preserves_data_and_copies_current_app(t
         "README.zh-CN.md": "Chinese introduction and installation",
         "docs/development.md": "source and build instructions",
         "docs/release-preparation.md": "release verification",
+        "drama3-mcp/README.md": "MCP setup instructions",
+        "drama3-mcp/script-prompt.zh-CN.md": "script optimization prompt",
+        "drama3-mcp/script_text.py": "MCP text helpers",
+        "drama3-mcp/server.py": "MCP adapter",
         "LICENSE": "MIT for original project material",
         "NOTICE": "upstream notices",
         "THIRD_PARTY_NOTICES.md": "third-party terms",
@@ -163,7 +171,8 @@ def test_refresh_retires_extra_launchers_preserves_data_and_copies_current_app(t
     assert "Download a supported speech model from Studio Settings" in (
         package / "START-HERE.txt").read_text(encoding="utf-8")
     for name in ("README.md", "README.zh-CN.md", "docs/development.md", "docs/release-preparation.md",
-                 "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+                 "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "drama3-mcp/README.md",
+                 "drama3-mcp/script-prompt.zh-CN.md", "drama3-mcp/script_text.py", "drama3-mcp/server.py"):
         assert (package / name).read_text(encoding="utf-8") == (project / name).read_text(encoding="utf-8")
     for name in ("ui_data/settings.json", "outputs/keep.wav", "checkpoints/keep.gguf", ".cache/keep.bin"):
         assert (package / name).read_bytes() == b"keep"
