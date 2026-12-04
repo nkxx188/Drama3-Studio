@@ -36,8 +36,10 @@
   const segmentsOf = job => job.result?.segments?.length ? job.result.segments
     : (job.events || []).filter(event => ['segment', 'audio'].includes(event.stage) && (event.path || event.output));
   const segmentAt = (job, index) => segmentsOf(job).find((row, offset) => (row.index ?? offset) === index);
+  const modelPathKey = path => path.replaceAll('\\', '/').toLowerCase();
   const modelMismatch = expected => expected && state.model?.selected_directory
-    && expected.replaceAll('\\', '/').toLowerCase() !== state.model.selected_directory.replaceAll('\\', '/').toLowerCase();
+    && modelPathKey(expected) !== modelPathKey(state.model.selected_directory);
+  const retryControls = new WeakMap();
   const flow = { ready: false, saving: Promise.resolve(), data: { drafts: {}, works: {} },
     single: fresh('single'), scene: { ...fresh('scene'), roles: [], lines: [], strategy: 'joint' },
     design: fresh('design'), voiceSource: 'reference', designLegacy: null, writing: null, referenceTask: null,
@@ -530,10 +532,51 @@
       post('/api/jobs', { ...payload, candidates: 1, seed: randomSeed() }).then(() => refresh()).catch(fail);
     }
   }
-  async function retry(source, studio = null) {
-    const version = await post('/api/studio/version', source);
-    await send({ source_version: source, operation: 'retry', seed: randomSeed(),
+  function retryModelIssue(model) {
+    if (!model) return '';
+    const { selected_directory: selected, selected_ready: ready, available_models: models = [] } = state.model || {};
+    const original = modelPathKey(model);
+    const sameModel = selected && modelPathKey(selected) === original;
+    if (sameModel && ready) return '';
+    if (state.modelLoadError) return 'Could not read local models. Refresh to try again.';
+    if (!state.model) return 'Loading models…';
+    if (!sameModel && models.some(row => modelPathKey(row.directory) === original)) {
+      return 'Switch back to the original model to retry this task.';
+    }
+    return 'The original model is unavailable. Check Manage models before retrying.';
+  }
+  async function retry(source, { studio, version, seed = randomSeed() } = {}) {
+    version ||= await post('/api/studio/version', source);
+    const issue = state.switchingModel ? 'Switching model…' : retryModelIssue(version.recipe?.model);
+    if (issue) throw new Error(t(issue));
+    await send({ source_version: source, operation: 'retry', seed,
       studio: studio || version.studio || flow.single });
+  }
+  function retryControl(label, action) {
+    const button = command(label, () => guarded(action));
+    button.classList.add('creative-retry');
+    const notice = node('span', 'field-help retry-model-notice');
+    notice.id = `retry-model-${uid()}`;
+    button.setAttribute('aria-describedby', notice.id);
+    retryControls.set(button, { notice });
+    return { button, notice };
+  }
+  function setRetryControl(button, model, { disabled = false, hidden = false } = {}) {
+    Object.assign(retryControls.get(button), { model, disabled });
+    button.hidden = hidden;
+    syncRetryControl(button);
+  }
+  function syncRetryControl(button) {
+    const { notice, model, disabled } = retryControls.get(button);
+    const issue = button.hidden || disabled ? '' : retryModelIssue(model);
+    button.disabled = disabled || state.switchingModel || state.releasingResources || Boolean(issue);
+    notice.hidden = !issue;
+    if (issue) notice.dataset.i18n = issue;
+    else delete notice.dataset.i18n;
+    notice.textContent = issue ? t(issue) : '';
+  }
+  function syncRetryControls() {
+    document.querySelectorAll('.creative-retry').forEach(syncRetryControl);
   }
   function menu(label, items) {
     const details = node('details', 'command-menu');
@@ -567,21 +610,21 @@
   function enhanceResult(job, main) {
     const bar = main.querySelector('.result-actions');
     const signature = `${job.id}:${job.restoredSource?.part_index ?? 'all'}:${state.capabilities?.director_revision}:${state.capabilities?.infill}`;
+    const eligibility = { disabled: job.status !== 'complete', hidden: !completeRecipe(job) };
     if (bar.dataset.creativeJob === signature) {
-      const retry = bar.querySelector('.creative-retry');
-      if (retry) { retry.hidden = !completeRecipe(job); retry.disabled = job.status !== 'complete'; }
+      setRetryControl(bar.querySelector('.creative-retry'), job.recipe?.model, eligibility);
       return;
     }
     bar.querySelectorAll('.creative-action').forEach(item => item.remove());
     main.querySelectorAll(':scope > .creative-action').forEach(item => item.remove());
     bar.dataset.creativeJob = signature;
     const source = job.restoredSource || { job_id: job.id };
-    const retryButton = command('Regenerate', () => guarded(() => retry(source, job.restoredSource ? job.studio : null)));
-    retryButton.disabled = !completeRecipe(job) || job.status !== 'complete'; retryButton.classList.add('creative-action', 'creative-retry');
-    retryButton.hidden = !completeRecipe(job);
+    const { button, notice } = retryControl('Regenerate', () => retry(source, { studio: job.restoredSource ? job.studio : null }));
+    setRetryControl(button, job.recipe?.model, eligibility);
+    button.classList.add('creative-action'); notice.classList.add('creative-action');
     const resultBox = main.closest('.result-box');
     const edit = actions(job, source, false, resultBox); edit.classList.add('creative-action');
-    bar.append(retryButton, edit);
+    bar.append(button, edit, notice);
     if (job.mode === 'design') {
       const choose = command('Use this voice', () => guarded(() => saveVoice(source, true, resultBox)));
       choose.classList.add('creative-action'); bar.prepend(choose);
@@ -601,13 +644,18 @@
     row.querySelector('audio').dataset.frameSeconds = 2048 / 44100;
     const existingBar = row.querySelector('.segment-creative-actions');
     const signature = `${state.capabilities?.director_revision}:${state.capabilities?.infill}`;
-    if (existingBar?.dataset.capabilities === signature) return;
+    const model = segment.source_version ? knownJob(segment.source_version.job_id)?.recipe?.model : job.recipe?.model;
+    if (existingBar?.dataset.capabilities === signature) {
+      setRetryControl(existingBar.querySelector('.creative-retry'), model);
+      return;
+    }
     existingBar?.remove();
     const source = { job_id: job.id, part_index: index };
     const bar = node('div', 'segment-creative-actions');
     bar.dataset.capabilities = signature;
-    bar.append(command('Regenerate', () => guarded(() => retry(source, job.restoredSource ? job.studio : null))),
-      actions(job, source, true, row.closest('.result-box')));
+    const { button, notice } = retryControl('Regenerate', () => retry(source, { studio: job.restoredSource ? job.studio : null }));
+    setRetryControl(button, model);
+    bar.append(button, actions(job, source, true, row.closest('.result-box')), notice);
     row.append(bar);
   }
   function completeRecipe(job) {
@@ -617,12 +665,15 @@
   function renderRecovery(job) {
     const area = $('request-recovery'); if (!area) return;
     area.hidden = !completeRecipe(job) || !['interrupted', 'error', 'failed', 'cancelled', 'incomplete'].includes(job.status);
-    if (area.hidden || area.dataset.jobId === job.id) return;
-    area.dataset.jobId = job.id; area.replaceChildren();
-    const source = { job_id: job.id };
-    const repeat = command('Retry request', () => guarded(() => retry(source)));
-    repeat.disabled = job.mode === 'stream' && !(job.stream_input?.chunks || job.recipe.chunks || []).length;
-    area.append(repeat);
+    if (area.hidden) return;
+    if (area.dataset.jobId !== job.id) {
+      area.dataset.jobId = job.id;
+      const { button, notice } = retryControl('Retry request', () => retry({ job_id: job.id }));
+      area.replaceChildren(button, notice);
+    }
+    setRetryControl(area.querySelector('.creative-retry'), job.recipe.model, {
+      disabled: job.mode === 'stream' && !(job.stream_input?.chunks || job.recipe.chunks || []).length,
+    });
   }
   async function showConditions(source) {
     const version = await post('/api/studio/version', source), recipe = version.recipe || {};
@@ -668,16 +719,18 @@
         node('pre', 'conditions-script', version.take.prompt_text)); dialog.body.append(prompt);
     }
     dialog.body.append(details);
-    const fixed = command('Retry with same seed', () => guarded(async () => {
-      await send({ source_version: source, operation: 'retry', seed: recipe.seed, studio: version.studio || flow.single });
+    const { button: fixed, notice } = retryControl('Retry with same seed', async () => {
+      await retry(source, { version, seed: recipe.seed });
       dialog.close();
-    }));
-    fixed.disabled = recipe.seed === undefined || !version.complete_recipe || ['queued', 'running'].includes(version.status)
-      || (recipe.mode === 'stream' && !(version.stream_input?.chunks || recipe.chunks || []).length);
+    });
+    setRetryControl(fixed, recipe.model, {
+      disabled: recipe.seed === undefined || !version.complete_recipe || ['queued', 'running'].includes(version.status)
+        || (recipe.mode === 'stream' && !(version.stream_input?.chunks || recipe.chunks || []).length),
+    });
     const restoreButton = command('Restore as draft', () => guarded(async () => {
       await restoreVersion(source); dialog.close();
     }), 'primary-btn');
-    dialog.footer.append(fixed, restoreButton); dialog.show(); StudioAudio.enhance(dialog.body);
+    dialog.footer.append(fixed, restoreButton, notice); dialog.show(); StudioAudio.enhance(dialog.body);
   }
   function recipeSettings(recipe, { scene = false } = {}) {
     const control = id => $(scene ? `scene-${id}` : id);
@@ -2053,7 +2106,7 @@
       renderSpeakers();
       syncControls();
     },
-    syncControls,
+    syncControls, syncRetryControls,
     restoreVersion: source => guarded(() => restoreVersion(source)),
     async openTake(path, mode, selection) {
       const source = findTake(path); if (!source) return false;

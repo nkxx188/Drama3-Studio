@@ -88,7 +88,7 @@ When you are done generating for a while, click the plug icon to the left of Ref
 
 Models, voices, drafts, generation history, and caches are stored locally. Before updating, back up your `checkpoints`, `ui_data`, and `outputs` folders, then follow the release instructions to update the application files.
 
-The launcher window shows service and task status; detailed logs are stored under `diagnostics`. For troubleshooting, export diagnostics from Settings or run `start.bat --diagnostics` in a terminal.
+The launcher window shows service and task status, with detailed local logs under `diagnostics`. After reproducing an issue, use **Settings → Export diagnostics** to download the current model check, recent troubleshooting events, and hardware information as a ZIP. Run `start.bat --diagnostics` in a terminal to export a ZIP with a native GPU self-test.
 
 ## Run from Source and Build
 

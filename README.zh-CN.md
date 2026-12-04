@@ -88,7 +88,7 @@ Drama3 Studio/
 
 模型、音色、草稿、生成记录和缓存保存在本地。更新前备份自己的 `checkpoints`、`ui_data` 和 `outputs`，再按发布说明更新程序文件。
 
-启动窗口显示服务和任务状态；详细日志保存在 `diagnostics`。遇到问题时，可在设置页导出诊断日志，或在终端执行 `start.bat --diagnostics`。
+启动窗口显示服务和任务状态，详细日志保存在本地的 `diagnostics` 目录。复现问题后，可以通过**设置 → 导出诊断日志**下载 ZIP，内含当前模型检查结果、近期排障事件和硬件信息。也可以在终端执行 `start.bat --diagnostics`，导出包含 GPU 自检结果的 ZIP。
 
 ## 从源码运行与构建
 

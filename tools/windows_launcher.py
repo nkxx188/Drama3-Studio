@@ -243,7 +243,7 @@ def main(argv=None):
         from drama_low_vram.diagnostics import export
         detailed = save_diagnostics(deep=True)
         print(json.dumps(detailed, ensure_ascii=False, indent=2))
-        print("Saved:", export(ROOT, ROOT / "diagnostics/support.zip"))
+        print("Saved:", export(ROOT, ROOT / "diagnostics/support.zip", report=detailed))
         if detailed["errors"]:
             raise SystemExit(1)
         return

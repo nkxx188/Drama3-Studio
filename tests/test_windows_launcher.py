@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import socket
 from threading import Thread
+import zipfile
 
 import pytest
 
@@ -129,6 +130,20 @@ def test_bare_entry_starts_ui_and_opens_browser_by_default(launcher, monkeypatch
     launcher.main([])
     assert len(calls) == 1 and calls[0].open_browser is True
     assert calls[0].port == 8879
+
+
+def test_command_line_export_includes_the_gpu_self_test(launcher, monkeypatch):
+    from drama_low_vram import diagnostics
+
+    tested = {"errors": [], "native_self_test": [{"passed": True}]}
+    monkeypatch.setattr(launcher, "configure_environment", lambda: None)
+    monkeypatch.setattr(launcher, "save_diagnostics", lambda *, deep: tested if deep else {})
+    monkeypatch.setattr(diagnostics, "snapshot", lambda _: pytest.fail("must reuse the self-test report"))
+
+    launcher.main(["--diagnostics"])
+
+    with zipfile.ZipFile(launcher.ROOT / "diagnostics/support.zip") as archive:
+        assert json.loads(archive.read("diagnostics.json")) == tested
 
 
 def test_repeat_launch_opens_existing_page_without_initializing_app_state(launcher, monkeypatch):

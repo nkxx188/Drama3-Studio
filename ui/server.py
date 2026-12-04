@@ -64,15 +64,19 @@ from drama_low_vram.text_chunks import _content_width, split_text  # noqa: E402
 from drama_low_vram.text_stream import TextStreamSession  # noqa: E402
 from drama_low_vram.workflows import DramaWorkflows, load_take  # noqa: E402
 from drama_low_vram.gguf_resources import is_gguf, resolve_gguf, inspect_gguf  # noqa: E402
-from drama_low_vram.gguf_runtime import GGUFEngine, GenerationCancelled, MAX_AUTOMATIC_CONTEXT  # noqa: E402
+from drama_low_vram.gguf_runtime import (  # noqa: E402
+    GGUFEngine, GenerationCancelled, MAX_AUTOMATIC_CONTEXT, NativeFailure, allocation_failure,
+)
 from drama_low_vram.gguf_workflows import GGUFWorkflows  # noqa: E402
 from drama_low_vram.gguf_takes import load_conditioning_take, save_native_take  # noqa: E402
 from drama_low_vram.runtime_files import load_native_runtime  # noqa: E402
-from drama_low_vram.diagnostics import select_python_device  # noqa: E402
+from drama_low_vram.diagnostics import (  # noqa: E402
+    error_summary, model_inspection_error, model_summary, select_python_device,
+)
 from drama_low_vram.reference_asr import ReferenceTranscriber  # noqa: E402
 from drama_low_vram.studio_store import StudioStore, clone, record_id  # noqa: E402
 from drama_low_vram.job_timing import JobClock  # noqa: E402
-from drama_low_vram.studio_logging import console_session, detail, status  # noqa: E402
+from drama_low_vram.studio_logging import console_session, detail, status, support_event  # noqa: E402
 
 
 def _safe_name(value: str, fallback: str = "item") -> str:
@@ -126,7 +130,7 @@ def _model_inspection(path):
         return inspect_model(path)
     except (OSError, ValueError, RuntimeError, ArithmeticError, TypeError) as exc:
         detail("Could not inspect model %s: %s", path, exc)
-        return {"directory": str(path), "ready": False}
+        return {"directory": str(path), "ready": False, "inspection_error": model_inspection_error(exc)}
 
 
 def _portable_checkpoint_path(path):
@@ -615,10 +619,16 @@ class AppState:
 
     def select_checkpoint(self, directory, *, recover_from=None):
         checkpoint = model_directory(directory)
-        if is_gguf(checkpoint):
-            checkpoint = resolve_gguf(checkpoint)
-        inspected = inspect_model(checkpoint)
+        try:
+            if is_gguf(checkpoint):
+                checkpoint = resolve_gguf(checkpoint)
+            inspected = inspect_model(checkpoint)
+        except (OSError, ValueError, RuntimeError, ArithmeticError, TypeError) as exc:
+            support_event("model_selection_rejected", model=model_summary(checkpoint),
+                          error=model_inspection_error(exc))
+            raise
         if not inspected["ready"]:
+            support_event("model_selection_rejected", model=model_summary(checkpoint, inspected))
             raise ValueError("Model files are incomplete or do not match; check the selected model")
         changed = False
         with self._engine_lock:
@@ -627,11 +637,15 @@ class AppState:
             with self._jobs_lock:
                 if any(job["status"] in ("queued", "running") for job in self._jobs.values()):
                     raise RuntimeError("Finish or cancel generation jobs before switching models")
-            if recover_from is not None and (
-                    self.checkpoint != recover_from or self._engine is not None
-                    or _model_inspection(recover_from)["ready"]):
-                raise RuntimeError("The previous model selection changed during discovery")
+            previous_inspection = None
+            if recover_from is not None:
+                if self.checkpoint != recover_from or self._engine is not None:
+                    raise RuntimeError("The previous model selection changed during discovery")
+                previous_inspection = _model_inspection(recover_from)
+                if previous_inspection["ready"]:
+                    raise RuntimeError("The previous model selection changed during discovery")
             if checkpoint != self.checkpoint:
+                previous = self.checkpoint
                 self.cancel_reference_prewarm()
                 model_paths = list(dict.fromkeys([checkpoint, self.checkpoint, *self.model_paths]))[:32]
                 temporary = self.settings_file.with_suffix(".tmp")
@@ -652,6 +666,9 @@ class AppState:
                 self.model_paths = model_paths
                 with self._reference_prewarm_lock:
                     self._active_reference_prewarm = None
+                support_event("model_selected", source="recovery" if recover_from is not None else "explicit",
+                              previous_model=model_summary(previous, previous_inspection),
+                              model=model_summary(checkpoint, inspected))
                 changed = True
         if changed:
             status("Model selected: %s", checkpoint.name)
@@ -1646,6 +1663,8 @@ class AppState:
         payload.pop("reference_snapshot", None)
         requested_model = payload.get("model")
         if requested_model and Path(requested_model).resolve() != self.checkpoint.resolve():
+            support_event("model_mismatch", source="request", requested_model=model_summary(requested_model),
+                          selected_model=model_summary(self.checkpoint))
             raise ValueError("This version uses a different model. Switch models explicitly before generating.")
         source = payload.get("source_version")
         if not source:
@@ -1662,6 +1681,9 @@ class AppState:
             raise ValueError("This older version has no complete recipe. Open it as a draft and choose its voice.")
         original = clone(version["recipe"])
         if Path(original["model"]).resolve() != self.checkpoint.resolve():
+            support_event("model_mismatch", source="retry" if operation == "retry" else "derived_version",
+                          source_job=version["job_id"], requested_model=model_summary(original["model"]),
+                          selected_model=model_summary(self.checkpoint))
             raise ValueError("This version uses a different model. Switch models explicitly before generating.")
         expected_codec = {"family": "drama3-dac", "sample_rate": 44100, "samples_per_frame": 2048,
                           "codebooks": 10, "vocabulary": 4096}
@@ -1992,6 +2014,7 @@ class AppState:
             if self._engine is None:
                 inspected = _model_inspection(self.checkpoint)
                 if not inspected["ready"]:
+                    support_event("model_not_ready", job=job_id, model=model_summary(self.checkpoint, inspected))
                     raise ValueError("Choose a complete local model in Settings")
                 self._event(job_id, {"stage": "runtime", "message": "Loading the model"})
                 status("Loading model: %s", self.checkpoint.name)
@@ -2299,6 +2322,7 @@ class AppState:
                 self._jobs[job_id].update(status="error", error=f"{type(exc).__name__}: {exc}")
                 self._persist_job_locked(job_id)
             self._event(job_id, {"stage": "error", "message": str(exc)})
+            self._support_job_failure(job_id, "audio_preparation", exc)
             detail("Uploaded audio edit %s failed", job_id, exc_info=True)
         finally:
             with self._jobs_lock:
@@ -2717,6 +2741,7 @@ class AppState:
         status("%s #%s started.", task, job_id[:6])
         output = self.jobs_root / job_id / "result.wav"
         cancel = lambda: self.cancelled(job_id)
+        failure_stage = "engine_initialization"
         try:
             with self._engine_lock:
                 first_use = self._engine is None
@@ -2725,12 +2750,14 @@ class AppState:
             # workflow builder runs; ordinary TTS loads lazily inside workflows.
             native = getattr(engine, "is_gguf", False)
             if not native:
+                failure_stage = "model_load"
                 clock.begin("model_load")
                 try:
                     engine.load()
                 finally:
                     clock.end("model_load")
             clock.switch("generation")
+            failure_stage = "workflow"
             mode = payload.get("mode", "tts")
             snapshot = self.job(job_id).get("recipe", {}).get("reference_snapshot")
             references = ([VoiceReference(**item) for item in snapshot] if snapshot is not None
@@ -2925,6 +2952,7 @@ class AppState:
                 "stage": "error", "message": message, "technical_error": details,
                 "traceback": traceback.format_exc(limit=8),
             })
+            self._support_job_failure(job_id, failure_stage, exc)
             detail("Job %s failed", job_id, exc_info=True)
             status("[Error] Job #%s failed: %s", job_id[:6], message)
         finally:
@@ -2935,6 +2963,23 @@ class AppState:
                     clock.finish()
                     self._jobs[job_id]["timing"] = clock.snapshot()
                     self._persist_job_locked(job_id)
+
+    def _support_job_failure(self, job_id, stage, exc):
+        with self._jobs_lock:
+            job = self._jobs[job_id]
+            checkpoint = job.get("recipe", {}).get("model") or self.checkpoint
+            clock = self._job_clocks.get(job_id)
+            timing = clock.snapshot() if clock else job.get("timing")
+        error = error_summary(exc)
+        message = str(exc)
+        if allocation_failure(message):
+            error["category"] = "memory_allocation"
+        elif isinstance(exc, NativeFailure) and message.startswith("Native worker exited:"):
+            error["category"] = "native_worker_exit"
+        frames = [(Path(frame.f_code.co_filename).name, line) for frame, line in traceback.walk_tb(exc.__traceback__)]
+        error["frames"] = [{"file": name, "line": line} for name, line in frames[-4:]]
+        support_event("job_failed", job=job_id, mode=job["mode"], stage=stage,
+                      model=model_summary(checkpoint), error=error, timing=timing)
 
     def _record_result(self, job_id, result):
         status = result.get("status", "complete")
@@ -3123,9 +3168,10 @@ class Handler(BaseHTTPRequestHandler):
                 from drama_low_vram.diagnostics import snapshot
                 return self._json(200, snapshot(ROOT))
             if path == "/api/diagnostics/export":
-                from drama_low_vram.diagnostics import export
-                target = export(ROOT, ROOT / "diagnostics/support.zip")
-                return self._file(target, "application/zip")
+                from drama_low_vram.diagnostics import archive_bytes
+                checkpoint = STATE.checkpoint
+                model = model_summary(checkpoint, _model_inspection(checkpoint))
+                return self._send(200, archive_bytes(ROOT, model=model), "application/zip")
             if path == "/api/capabilities":
                 return self._json(200, STATE.capabilities())
             if path == "/api/model":

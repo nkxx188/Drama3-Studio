@@ -1,6 +1,7 @@
 """Concise Studio console messages with bounded, local diagnostic output."""
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -11,6 +12,8 @@ import time
 
 _active = None
 _ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+SUPPORT_LOG = "studio-events.jsonl"
+SUPPORT_LOG_BYTES = 256 * 1024
 
 
 def brief(value, limit=220):
@@ -85,6 +88,11 @@ class StudioLog:
             console=console)
         self.handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         self.logger.addHandler(self.handler)
+        self.support = logging.Logger("drama3.support", logging.INFO)
+        self.support_handler = _FileHandler(
+            self.path.with_name(SUPPORT_LOG), maxBytes=min(max_bytes, SUPPORT_LOG_BYTES),
+            backupCount=backup_count, encoding="utf-8", delay=True, console=console)
+        self.support.addHandler(self.support_handler)
         self.stdout = _DiagnosticStream(self.logger, "stdout")
         self.stderr = _DiagnosticStream(self.logger, "stderr")
 
@@ -104,6 +112,8 @@ class StudioLog:
         self.stdout.closed = self.stderr.closed = True
         self.logger.removeHandler(self.handler)
         self.handler.close()
+        self.support.removeHandler(self.support_handler)
+        self.support_handler.close()
 
 
 @contextmanager
@@ -134,3 +144,10 @@ def status(text, *args):
 def detail(text, *args, **kwargs):
     if _active is not None:
         _active.logger.debug(text, *args, **kwargs)
+
+
+def support_event(event, **fields):
+    """Record only metadata that is safe to include in a support export."""
+    if _active is not None:
+        row = {"time": time.time(), "event": event, **fields}
+        _active.support.info("%s", json.dumps(row, separators=(",", ":")))

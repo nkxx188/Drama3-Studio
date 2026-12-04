@@ -72,6 +72,7 @@ html, body, button, input, textarea, select, h1, h2, h3, strong { letter-spacing
 .frozen-voice .studio-player { margin-top: 12px; }
 .context-update { display: inline-flex; margin: 6px 0; }
 .recovery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.retry-model-notice { flex-basis: 100%; }
 .scene-generation-settings { margin-top: 20px; }
 .scene-generation-settings > .field-grid { margin-top: 14px; }
 .studio-error { padding: 10px 14px; border: 1px solid #edc4c4; border-radius: 6px; color: #9e3036; background: #fff6f6; overflow-wrap: anywhere; }

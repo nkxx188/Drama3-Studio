@@ -621,6 +621,7 @@ function modelBusy() {
 }
 function renderModelPicker(reset = false) {
   renderResourceRelease();
+  window.StudioFlow?.syncRetryControls();
   if (!state.model && !state.modelLoadError) return;
   const data = state.model, select = $('active-model');
   const active = data?.selected_ready ? data.selected_directory : '';
